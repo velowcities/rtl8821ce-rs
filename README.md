@@ -5,7 +5,7 @@ small C mac80211 shim. Built as a rewrite of Windows `rtwlane.sys` 2024.0.8.108
 (NIC firmware v23.2.0), not a port of rtw88.
 
 Tested on HP Laptop 15-dy2xxx (`103c:884d`, 1T1R BTG RFE 2), kernel 7.3.8, 2.4 GHz
-HT20 AP (`Tenda_86CE18`).
+HT20 AP.
 
 ## Latest A/B vs rtw88
 
