@@ -1,0 +1,23 @@
+# Rust/kernel build artifacts
+target/
+*.o
+*.ko
+*.a
+*.mod
+*.mod.c
+*.order
+*.symvers
+.*.cmd
+.module-common.o
+*.d
+
+# Logs and local captures
+*.log
+last-cycle.log
+build.log
+ref/
+
+# Unused firmware backups / variants
+firmware/*.orig
+firmware/win_8821c_spic.bin
+firmware/win_8821c_wowlan.bin

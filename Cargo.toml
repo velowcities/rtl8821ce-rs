@@ -1,0 +1,18 @@
+[package]
+name = "rtl8821ce-rs"
+version = "0.2.0"
+edition = "2021"
+license = "GPL-2.0"
+description = "Standalone Rust+C-shim Linux driver for Realtek RTL8821CE, built from Windows rtwlane.sys 2024.0.8.108 behaviour and rtw88 register definitions"
+
+[lib]
+name = "rtl8821ce_rs"
+path = "rust/src/lib.rs"
+crate-type = ["staticlib", "rlib"]
+doctest = false
+
+[profile.release]
+opt-level = 3
+panic = "abort"
+lto = true
+codegen-units = 1
