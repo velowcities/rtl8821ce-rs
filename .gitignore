@@ -11,13 +11,11 @@ target/
 .module-common.o
 *.d
 
-# Logs and local captures
+# Local logs and reference captures
 *.log
-last-cycle.log
-build.log
 ref/
 
-# Unused firmware backups / variants
+# Local firmware backups / variants (not part of the build)
 firmware/*.orig
 firmware/win_8821c_spic.bin
 firmware/win_8821c_wowlan.bin
