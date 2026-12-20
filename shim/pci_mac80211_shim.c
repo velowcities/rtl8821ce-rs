@@ -216,6 +216,7 @@ struct rtl_pci_shim;
 
 static void rtl_txq_init_one(struct ieee80211_txq *txq);
 static void rtl_txq_cleanup_one(struct rtl_pci_shim *s, struct ieee80211_txq *txq);
+static void rtl_touch_activity(struct rtl_pci_shim *s);
 
 struct rtl_pci_shim {
 	struct ieee80211_hw *hw;
@@ -252,6 +253,7 @@ struct rtl_pci_shim {
 	bool associated;
 	bool scanning;
 	bool ps_enabled;
+	unsigned long last_activity;
 	bool pm_owned;
 	u16 aid;
 
@@ -970,11 +972,9 @@ static int rtl_napi_poll(struct napi_struct *napi, int budget)
 	writew((u16)ring->rp, s->mmio + RTK_PCI_RXBD_IDX_MPDUQ);
 
 	s->dbg_napi_calls++;
-	if (done) {
-		if (s->running)
-			rtl8821ce_rs_on_traffic(s->rdev);
-		if (s->running && s->ps_enabled && !rtw_disable_lps)
-			mod_delayed_work(system_wq, &s->lps_work, msecs_to_jiffies(200));
+	if (done && s->running) {
+		rtl8821ce_rs_on_traffic(s->rdev);
+		rtl_touch_activity(s);
 	}
 	if (done < count || done < (u32)budget) {
 		if (napi_complete_done(napi, done))
@@ -1128,12 +1128,26 @@ static void rtl_watchdog_cb(struct work_struct *work)
 	schedule_delayed_work(&s->watchdog_work, msecs_to_jiffies(2000));
 }
 
+static void rtl_touch_activity(struct rtl_pci_shim *s)
+{
+	s->last_activity = jiffies;
+	if (s->ps_enabled && !rtw_disable_lps && !delayed_work_pending(&s->lps_work))
+		mod_delayed_work(system_wq, &s->lps_work, msecs_to_jiffies(200));
+}
+
 static void rtl_lps_work(struct work_struct *work)
 {
 	struct rtl_pci_shim *s = container_of(to_delayed_work(work),
 					      struct rtl_pci_shim, lps_work);
+	unsigned long due;
+
 	if (!s->running || rtw_disable_lps || !s->ps_enabled)
 		return;
+	due = s->last_activity + msecs_to_jiffies(200);
+	if (time_before(jiffies, due)) {
+		mod_delayed_work(system_wq, &s->lps_work, due - jiffies);
+		return;
+	}
 	rtl8821ce_rs_set_lps(s->rdev, true, 2);
 }
 
@@ -1142,8 +1156,7 @@ static void rtl_note_activity(struct rtl_pci_shim *s)
 	if (!s->running)
 		return;
 	rtl8821ce_rs_on_traffic(s->rdev);
-	if (s->ps_enabled && !rtw_disable_lps)
-		mod_delayed_work(system_wq, &s->lps_work, msecs_to_jiffies(200));
+	rtl_touch_activity(s);
 }
 
 static void rtl_wait_tx_idle(struct rtl_pci_shim *s, u32 timeout_ms)
@@ -1740,7 +1753,8 @@ static int rtl_ops_config(struct ieee80211_hw *hw, int radio_idx, u32 changed)
 		s->ps_enabled = enable;
 		if (s->running) {
 			if (enable) {
-				mod_delayed_work(system_wq, &s->lps_work, msecs_to_jiffies(50));
+				s->last_activity = jiffies;
+				mod_delayed_work(system_wq, &s->lps_work, msecs_to_jiffies(200));
 			} else {
 				cancel_delayed_work_sync(&s->lps_work);
 				rtl8821ce_rs_set_lps(s->rdev, false, 2);
