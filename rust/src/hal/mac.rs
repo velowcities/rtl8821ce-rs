@@ -156,7 +156,9 @@ pub fn mac_init_8821c(host: &RtlHost) -> Result<(), i32> {
     host.write32(REG_RD_NAV_NXT, 0x001b_0005);
     host.write16(REG_RXTSF_OFFSET_CCK, 0x3030);
 
-    write8_set(host, REG_BCN_CTRL, BIT_EN_BCN_FUNCTION);
+    // Station mode: only BIT_EN_BCN_FUNCTION (rtw_ops_add_interface bcn_ctrl).
+    // Clears stale DIS_TSF_UDT / P0_EN_RXBCN_RPT bits left by power-on defaults.
+    host.write8(REG_BCN_CTRL, BIT_EN_BCN_FUNCTION);
     host.write32(REG_TBTT_PROHIBIT, 0x0000_6404);
     host.write8(REG_DRVERLYINT, 0x04);
     host.write8(REG_BCNDMATIM, 0x02);

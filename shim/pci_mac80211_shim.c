@@ -217,6 +217,7 @@ struct rtl_pci_shim;
 static void rtl_txq_init_one(struct ieee80211_txq *txq);
 static void rtl_txq_cleanup_one(struct rtl_pci_shim *s, struct ieee80211_txq *txq);
 static void rtl_touch_activity(struct rtl_pci_shim *s);
+static void rtl_dump_all_regs(struct rtl_pci_shim *s);
 
 struct rtl_pci_shim {
 	struct ieee80211_hw *hw;
@@ -1043,6 +1044,10 @@ static void rtl_watchdog_cb(struct work_struct *work)
 					      struct rtl_pci_shim, watchdog_work);
 	if (!s->running)
 		return;
+	if (rtw_dump_regs && s->associated && !s->dbg_regs_dumped) {
+		s->dbg_regs_dumped = 1;
+		rtl_dump_all_regs(s);
+	}
 	if (!s->scanning) {
 		u16 tx_tp = (u16)((s->wd_tx_bytes >> 18) & 0x3ff);
 		u16 rx_tp = (u16)((s->wd_rx_bytes >> 18) & 0x3ff);
@@ -1742,10 +1747,6 @@ static int rtl_ops_config(struct ieee80211_hw *hw, int radio_idx, u32 changed)
 				 primary, primary_freq, chan->band, chandef->width, center_freq, center, bw, pri, s->running);
 		if (s->running)
 			rtl8821ce_rs_set_channel(s->rdev, center, bw, pri);
-		if (rtw_dump_regs && s->running && center == 6 && !s->dbg_regs_dumped) {
-			s->dbg_regs_dumped = 1;
-			rtl_dump_all_regs(s);
-		}
 	}
 
 	if (changed & IEEE80211_CONF_CHANGE_PS) {
