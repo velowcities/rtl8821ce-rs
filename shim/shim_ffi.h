@@ -98,6 +98,9 @@ u32 rtl8821ce_rs_get_crc_stats(struct rtl_dev *dev);
 
 /* Config / tuning */
 void rtl8821ce_rs_set_lps(struct rtl_dev *dev, bool enable, u8 smart_ps);
+void rtl8821ce_rs_set_scanning(struct rtl_dev *dev, bool scanning);
+void rtl8821ce_rs_set_edca(struct rtl_dev *dev, u8 ac, u8 aifsn, u16 cw_min,
+			   u16 cw_max, u16 txop, bool short_slot, bool is_5g);
 void rtl8821ce_rs_set_antdiv(struct rtl_dev *dev, u8 mode);
 void rtl8821ce_rs_set_txpwr_boost(struct rtl_dev *dev, int8_t boost);
 u8 rtl8821ce_rs_get_active_antenna(struct rtl_dev *dev);

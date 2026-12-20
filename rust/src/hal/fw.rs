@@ -383,6 +383,49 @@ impl H2cMailbox {
         self.send(host, 0x42, &p)
     }
 
+    /// `H2C_CMD_COEX_TDMA_TYPE` (`0x60`): shared-antenna TDMA slot parameters.
+    pub fn send_coex_tdma(&mut self, host: &RtlHost, para: [u8; 5]) -> Result<(), i32> {
+        let p = [para[0], para[1], para[2], para[3], para[4], 0, 0];
+        self.send(host, 0x60, &p)
+    }
+
+    /// `H2C_CMD_QUERY_BT_INFO` (`0x61`): request a fresh BT info C2H event.
+    pub fn send_query_bt_info(&mut self, host: &RtlHost) -> Result<(), i32> {
+        let mut p = [0u8; 7];
+        p[0] = 1;
+        self.send(host, 0x61, &p)
+    }
+
+    /// `H2C_CMD_IGNORE_WLAN_ACTION` (`0x63`).
+    pub fn send_ignore_wlan_action(&mut self, host: &RtlHost, enable: bool) -> Result<(), i32> {
+        let mut p = [0u8; 7];
+        p[0] = u8::from(enable);
+        self.send(host, 0x63, &p)
+    }
+
+    /// `H2C_CMD_WL_CH_INFO` (`0x66`): WLAN link/channel/BW to BT firmware.
+    pub fn send_wl_ch_info(&mut self, host: &RtlHost, link: u8, ch: u8, bw: u8) -> Result<(), i32> {
+        let mut p = [0u8; 7];
+        p[0] = link;
+        p[1] = ch;
+        p[2] = bw;
+        self.send(host, 0x66, &p)
+    }
+
+    /// `H2C_CMD_BT_WIFI_CONTROL` (`0x69`).
+    #[allow(dead_code)]
+    pub fn send_bt_wifi_control(
+        &mut self,
+        host: &RtlHost,
+        op_code: u8,
+        data: [u8; 5],
+    ) -> Result<(), i32> {
+        let mut p = [0u8; 7];
+        p[0] = op_code;
+        p[1..6].copy_from_slice(&data);
+        self.send(host, 0x69, &p)
+    }
+
     /// `H2C_CMD_WL_PHY_INFO` (`0x58`): 2-second throughput/rate/EVM digest for
     /// firmware RA and coexistence (`rtw_fw_update_wl_phy_info`).
     ///
@@ -473,9 +516,10 @@ pub fn decode_c2h(pkt: &[u8]) -> Option<C2hEvent> {
     let seq = pkt[1];
     let payload = &pkt[2..];
     match id {
-        0x09 if payload.len() >= 7 => {
+        0x09 if !payload.is_empty() => {
             let mut raw = [0u8; 7];
-            raw.copy_from_slice(&payload[..7]);
+            let n = core::cmp::min(payload.len(), 7);
+            raw[..n].copy_from_slice(&payload[..n]);
             Some(C2hEvent::BtInfo { raw })
         }
         0x0c if payload.len() >= 3 => Some(C2hEvent::RaReport {

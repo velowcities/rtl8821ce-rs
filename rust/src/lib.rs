@@ -11,9 +11,7 @@ use core::ffi::c_void;
 use core::panic::PanicInfo;
 use core::sync::atomic::{AtomicBool, Ordering};
 
-use coex::btc8821c::{
-    coex_reassert_wlan_only, init_coex_8821c, set_coex_ant_switch, CoexSwitchCtrl, CoexSwitchPos,
-};
+use coex::btc8821c::Coex8821c;
 use dma::rx::{RssiFilter, RxPktStat, RX_PKT_DESC_SIZE};
 use dma::tx::{TxDesc, TxPktInfo, TX_PKT_DESC_SIZE};
 use hal::efuse::{
@@ -24,7 +22,8 @@ use hal::fw::{
     WIN_8821C_NIC_FW,
 };
 use hal::mac::{
-    mac_init_8821c, set_aid, set_bssid, set_mac_addr, set_net_type, update_rx_filter,
+    mac_init_8821c, set_aid, set_bssid, set_edca_param, set_mac_addr, set_net_type,
+    update_rx_filter,
 };
 use hal::pwr_seq::PowerController;
 use hal::reg::{
@@ -233,6 +232,7 @@ pub struct RtlDev {
     phydm: PhyDmState,
     pwrtrack: PwrTrackState,
     antdiv: AntDivController,
+    coex: Coex8821c,
     aspm: PcieAspmPolicy,
     efuse: Efuse8821c,
     rfe: RfeConfig,
@@ -281,6 +281,7 @@ impl RtlDev {
             phydm: PhyDmState::new(),
             pwrtrack: PwrTrackState::new(),
             antdiv: AntDivController::new(),
+            coex: Coex8821c::new(),
             aspm: PcieAspmPolicy {
                 clkreq: false,
                 l0s: false,
@@ -323,6 +324,7 @@ impl RtlDev {
         self.phydm = PhyDmState::new();
         self.pwrtrack = PwrTrackState::new();
         self.antdiv = AntDivController::new();
+        self.coex = Coex8821c::new();
         self.aspm = PcieAspmPolicy::default();
         self.efuse = Efuse8821c::default();
         self.rfe = RfeConfig {
@@ -460,13 +462,8 @@ impl RtlDev {
         self.pwrtrack.init_from_hw(&host);
 
         self.antdiv.init_hw(&host, self.antdiv_mode, &self.rfe);
-        init_coex_8821c(&host, self.efuse.share_ant);
-        set_coex_ant_switch(
-            &host,
-            &self.rfe,
-            CoexSwitchCtrl::ByBbsw,
-            CoexSwitchPos::ToBt,
-        );
+        self.coex
+            .init(&host, &mut self.h2c, &self.rfe, self.efuse.share_ant);
 
         self.set_channel(self.current_ch, self.current_bw, self.primary_ch_idx);
         self.needs_iqk = true;
@@ -507,15 +504,18 @@ impl RtlDev {
         // Explicitly wake the firmware RF path: mode=ACTIVE(0), rlbm=0, smart_ps=0,
         // awake_interval=1, port 0, pwr_state=RTW_ALL_ON(0x0c).
         let _ = self.h2c.send_set_pwr_mode(&host, 0, 0, 0, 1, 0, 0x0c);
+        self.coex.on_fw_ready(&host, &mut self.h2c);
     }
 
     pub fn stop(&mut self) {
         let _ = self.lps.leave(&self.host, &mut self.h2c);
+        self.coex.power_off(&self.host);
         self.pwr.power_off(&self.host);
     }
 
     pub fn suspend(&mut self) -> Result<(), i32> {
         let _ = self.lps.leave(&self.host, &mut self.h2c);
+        self.coex.power_off(&self.host);
         self.pwr.power_off(&self.host);
         Ok(())
     }
@@ -590,7 +590,18 @@ impl RtlDev {
     }
 
     pub fn watchdog(&mut self, associated: bool, rssi_pct: u8) {
-        coex_reassert_wlan_only(&self.host);
+        let busy = self.phy_tx_tp > 0 || self.phy_rx_tp > 0;
+        let ch = self.current_ch;
+        let bw = self.current_bw as u8;
+        self.coex.watchdog(
+            &self.host,
+            &mut self.h2c,
+            &self.rfe,
+            associated,
+            busy,
+            ch,
+            bw,
+        );
         // rtw_phy_dynamic_mechanism(): statistics -> DIG -> CCK PD.
         self.phydm.poll_false_alarm(&self.host);
         let rssi = if self.phydm.rssi_samples > 0 {
@@ -1044,6 +1055,19 @@ pub extern "C" fn rtl8821ce_rs_set_assoc(dev: *mut RtlDev, associated: bool, aid
             d.phydm.reset_rssi_stats();
             d.last_rssi_pct = 50;
         }
+        let ch = d.current_ch;
+        let bw = d.current_bw as u8;
+        d.coex
+            .set_assoc(&d.host, &mut d.h2c, &d.rfe, associated, ch, bw);
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn rtl8821ce_rs_set_scanning(dev: *mut RtlDev, scanning: bool) {
+    if let Some(d) = unsafe { dev.as_mut() } {
+        let ch = d.current_ch;
+        d.coex
+            .set_scanning(&d.host, &mut d.h2c, &d.rfe, scanning, ch);
     }
 }
 
@@ -1062,12 +1086,32 @@ pub extern "C" fn rtl8821ce_rs_set_rx_filter(
 }
 
 #[no_mangle]
+pub extern "C" fn rtl8821ce_rs_set_edca(
+    dev: *mut RtlDev,
+    ac: u8,
+    aifsn: u8,
+    cw_min: u16,
+    cw_max: u16,
+    txop: u16,
+    short_slot: bool,
+    is_5g: bool,
+) {
+    if let Some(d) = unsafe { dev.as_mut() } {
+        set_edca_param(&d.host, ac, aifsn, cw_min, cw_max, txop, short_slot, is_5g);
+    }
+}
+
+#[no_mangle]
 pub extern "C" fn rtl8821ce_rs_handle_c2h(dev: *mut RtlDev, pkt: *const u8, len: u32) {
     if let (Some(d), false) = (unsafe { dev.as_mut() }, pkt.is_null()) {
         let slice = unsafe { core::slice::from_raw_parts(pkt, len as usize) };
         if let Some(ev) = decode_c2h(slice) {
-            if let C2hEvent::BeaconFilterNotify { notify_type: 3, .. } = ev {
-                let _ = d.lps.leave(&d.host, &mut d.h2c);
+            match ev {
+                C2hEvent::BtInfo { raw } => d.coex.bt_info_c2h(raw),
+                C2hEvent::BeaconFilterNotify { notify_type: 3, .. } => {
+                    let _ = d.lps.leave(&d.host, &mut d.h2c);
+                }
+                _ => {}
             }
         }
     }

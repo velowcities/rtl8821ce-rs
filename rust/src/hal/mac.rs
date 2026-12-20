@@ -36,6 +36,8 @@ const REG_BAR_MODE_CTRL: u32 = 0x04cc;
 const REG_PRECNT_CTRL: u32 = 0x04e5;
 const REG_EDCA_VO_PARAM: u32 = 0x0500;
 const REG_EDCA_VI_PARAM: u32 = 0x0504;
+const REG_EDCA_BE_PARAM: u32 = 0x0508;
+const REG_EDCA_BK_PARAM: u32 = 0x050c;
 const REG_PIFS: u32 = 0x0512;
 const REG_SIFS: u32 = 0x0514;
 const REG_SLOT: u32 = 0x051b;
@@ -210,10 +212,53 @@ pub fn set_aid(host: &RtlHost, aid: u16) {
     write32_mask(host, REG_AID0, 0x7ff, (aid & 0x7ff) as u32);
 }
 
+fn ilog2_u16(v: u16) -> u8 {
+    if v == 0 {
+        0
+    } else {
+        (15 - v.leading_zeros()) as u8
+    }
+}
+
+/// Program one AC's EDCA parameters from the AP's WMM settings
+/// (`rtw_ops_conf_tx` / `__rtw_conf_tx`).
+pub fn set_edca_param(
+    host: &RtlHost,
+    ac: u8,
+    aifsn: u8,
+    cw_min: u16,
+    cw_max: u16,
+    txop: u16,
+    short_slot: bool,
+    is_5g: bool,
+) {
+    let reg = match ac {
+        0 => REG_EDCA_VO_PARAM,
+        1 => REG_EDCA_VI_PARAM,
+        2 => REG_EDCA_BE_PARAM,
+        3 => REG_EDCA_BK_PARAM,
+        _ => return,
+    };
+    let ecw_max = ilog2_u16(cw_max.saturating_add(1));
+    let ecw_min = ilog2_u16(cw_min.saturating_add(1));
+    let slot_time: u8 = if short_slot { 9 } else { 20 };
+    let sifs: u8 = if is_5g { 16 } else { 10 };
+    let aifs = aifsn.wrapping_mul(slot_time).wrapping_add(sifs);
+    const MASK: u32 = (0x7ff << 16) | (0xf << 12) | (0xf << 8) | 0xff;
+    let mut val = host.read32(reg);
+    val = (val & !MASK)
+        | (((txop as u32) & 0x7ff) << 16)
+        | (((ecw_max as u32) & 0xf) << 12)
+        | (((ecw_min as u32) & 0xf) << 8)
+        | ((aifs as u32) & 0xff);
+    host.write32(reg, val);
+}
+
 /// Default RCR set at runtime by upstream (`rtw_chip_init` + `rtw_core_start`):
 /// BIT_APP_FCS | BIT_APP_MIC | BIT_APP_ICV | BIT_APP_PHYSTS | BIT_VHT_DACK |
-/// BIT_PKTCTL_DLEN | BIT_HTC_LOC_CTRL | BIT_AB | BIT_AM | BIT_APM = 0xF410400E.
-pub const HAL_RCR_DEFAULT: u32 = 0xF410_400E;
+/// BIT_PKTCTL_DLEN | BIT_TIM_PARSER_EN | BIT_BC_MD_EN | BIT_UC_MD_EN |
+/// BIT_HTC_LOC_CTRL | BIT_CBSSID_BCN | BIT_AB | BIT_AM | BIT_APM = 0xF417408E.
+pub const HAL_RCR_DEFAULT: u32 = 0xF417_408E;
 
 /// Update the RCR filter following upstream `rtw_ops_configure_filter()`.
 pub fn update_rx_filter(
@@ -245,4 +290,17 @@ pub fn update_rx_filter(
         rcr |= 1 << 7; // BIT_CBSSID_BCN
     }
     host.write32(REG_RCR, rcr);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::ilog2_u16;
+
+    #[test]
+    fn edca_ecw_log2() {
+        assert_eq!(ilog2_u16(2), 1);
+        assert_eq!(ilog2_u16(4), 2);
+        assert_eq!(ilog2_u16(8), 3);
+        assert_eq!(ilog2_u16(16), 4);
+    }
 }

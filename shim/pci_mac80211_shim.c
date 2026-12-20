@@ -318,6 +318,9 @@ struct rtl_pci_shim {
 	bool filter_fcsfail;
 	bool filter_control;
 	bool filter_bcn_promisc;
+	struct ieee80211_tx_queue_params edca_params[IEEE80211_NUM_ACS];
+	bool edca_valid[IEEE80211_NUM_ACS];
+	bool use_short_slot;
 
 	u32 rts_threshold;
 
@@ -1164,6 +1167,9 @@ static void rtl_wait_tx_idle(struct rtl_pci_shim *s, u32 timeout_ms)
 	}
 }
 
+
+static void rtl_apply_all_edca(struct rtl_pci_shim *s);
+
 /* ---- mac80211_ops ------------------------------------------------------- */
 static int rtl_ops_start(struct ieee80211_hw *hw)
 {
@@ -1206,6 +1212,7 @@ static int rtl_ops_start(struct ieee80211_hw *hw)
 	if (s->bssid_valid && s->associated)
 		rtl8821ce_rs_set_bssid(s->rdev, s->bssid);
 	rtl8821ce_rs_set_assoc(s->rdev, s->associated, s->aid);
+	rtl_apply_all_edca(s);
 	if (s->sta_valid)
 		rtl8821ce_rs_sta_notify(s->rdev, 0, s->sta_connected, s->sta_rate_id,
 					s->sta_bw, s->sta_sgi, s->sta_ldpc,
@@ -1743,11 +1750,37 @@ static int rtl_ops_config(struct ieee80211_hw *hw, int radio_idx, u32 changed)
 	return 0;
 }
 
+static void rtl_apply_edca(struct rtl_pci_shim *s, u16 ac)
+{
+	const struct ieee80211_tx_queue_params *p;
+
+	if (!s->running || ac >= IEEE80211_NUM_ACS || !s->edca_valid[ac])
+		return;
+	p = &s->edca_params[ac];
+	rtl8821ce_rs_set_edca(s->rdev, (u8)ac, p->aifs, p->cw_min, p->cw_max,
+			      p->txop, s->use_short_slot,
+			      s->current_band == NL80211_BAND_5GHZ);
+	if (rtw_debug)
+		dev_info(&s->pdev->dev,
+			 "edca_apply ac=%u slot=%u reg=%08x\n",
+			 ac, s->use_short_slot ? 9 : 20,
+			 readl(s->mmio + 0x0500 + ac * 4));
+}
+
+static void rtl_apply_all_edca(struct rtl_pci_shim *s)
+{
+	u16 ac;
+
+	for (ac = 0; ac < IEEE80211_NUM_ACS; ac++)
+		rtl_apply_edca(s, ac);
+}
+
 static void rtl_ops_bss_info_changed(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
 				     struct ieee80211_bss_conf *conf, u64 changed)
 {
 	struct rtl_pci_shim *s = hw->priv;
 
+	s->use_short_slot = conf->use_short_slot;
 	if (changed & BSS_CHANGED_BSSID) {
 		ether_addr_copy(s->bssid, conf->bssid);
 		s->bssid_valid = true;
@@ -1757,9 +1790,13 @@ static void rtl_ops_bss_info_changed(struct ieee80211_hw *hw, struct ieee80211_v
 	if (changed & BSS_CHANGED_ASSOC) {
 		s->associated = vif->cfg.assoc;
 		s->aid = vif->cfg.aid;
-		if (s->running)
+		if (s->running) {
 			rtl8821ce_rs_set_assoc(s->rdev, s->associated, s->aid);
+			rtl_apply_all_edca(s);
+		}
 	}
+	if (changed & BSS_CHANGED_ERP_SLOT)
+		rtl_apply_all_edca(s);
 }
 
 static void rtl_ops_configure_filter(struct ieee80211_hw *hw, unsigned int changed_flags,
@@ -1792,6 +1829,20 @@ static int rtl_ops_conf_tx(struct ieee80211_hw *hw, struct ieee80211_vif *vif,
 			   unsigned int link_id, u16 ac,
 			   const struct ieee80211_tx_queue_params *params)
 {
+	struct rtl_pci_shim *s = hw->priv;
+
+	(void)link_id;
+	if (ac < IEEE80211_NUM_ACS) {
+		s->edca_params[ac] = *params;
+		s->edca_valid[ac] = true;
+		s->use_short_slot = vif->bss_conf.use_short_slot;
+		if (rtw_debug)
+			dev_info(&s->pdev->dev,
+				 "edca ac=%u aifs=%u cw=%u/%u txop=%u slot=%u\n",
+				 ac, params->aifs, params->cw_min, params->cw_max,
+				 params->txop, s->use_short_slot ? 9 : 20);
+		rtl_apply_edca(s, ac);
+	}
 	return 0;
 }
 
@@ -2029,8 +2080,10 @@ static void rtl_ops_sw_scan_start(struct ieee80211_hw *hw, struct ieee80211_vif 
 	s->dbg_scan_start++;
 	s->scanning = true;
 	cancel_delayed_work(&s->lps_work);
-	if (s->running)
+	if (s->running) {
+		rtl8821ce_rs_set_scanning(s->rdev, true);
 		rtl8821ce_rs_set_lps(s->rdev, false, 2);
+	}
 }
 
 static void rtl_ops_sw_scan_complete(struct ieee80211_hw *hw, struct ieee80211_vif *vif)
@@ -2038,6 +2091,8 @@ static void rtl_ops_sw_scan_complete(struct ieee80211_hw *hw, struct ieee80211_v
 	struct rtl_pci_shim *s = hw->priv;
 	s->dbg_scan_done++;
 	s->scanning = false;
+	if (s->running)
+		rtl8821ce_rs_set_scanning(s->rdev, false);
 	if (s->running && s->ps_enabled && !rtw_disable_lps)
 		mod_delayed_work(system_wq, &s->lps_work, msecs_to_jiffies(100));
 }
